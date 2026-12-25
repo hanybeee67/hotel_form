@@ -1683,7 +1683,7 @@ def _income_sections(records, bdate, conv, warnings, folios=None, partners=None,
     if room_kind in groups:  # ROOM 묶음을 맨 앞에
         order.remove(room_kind)
         order.insert(0, room_kind)
-    out, merged, bad, used, long_no_folio, stale, odd, carried = [], [], [], [], [], [], [], []
+    out, merged, bad, used, long_no_folio, stale, odd, carried, over = [], [], [], [], [], [], [], [], []
     for sec, key in enumerate(order):
         rows = groups[key]
         if key == room_kind:
@@ -1707,8 +1707,9 @@ def _income_sections(records, bdate, conv, warnings, folios=None, partners=None,
             folio_done = set()
             for rec in rows:
                 rec["nights"] = _nights_so_far(rec.get("arrival"), rec.get("departure"), bdate)
-                prev_line = None
+                prev_line, src = None, None
                 if rec.get("room") in (folios or {}) and rec["room"] not in folio_done:
+                    src = "거래내역"
                     folio_done.add(rec["room"])  # 거래내역은 객실 단위 → 그 객실 첫 줄에만
                     prev, n = folio_balance(folios[rec["room"]], bdate)
                     last = max((d for d, _, _ in folios[rec["room"]]), default="")
@@ -1733,6 +1734,7 @@ def _income_sections(records, bdate, conv, warnings, folios=None, partners=None,
                     if pcum != rate * pn:
                         rec["_cum_prev"] = pcum  # 요금이 바뀌었거나 근무자가 누계를 고친 경우
                     carried.append(rec["room"])
+                    src = "어제 일보"
                 elif rec.get("room") in (partners or {}) and rec["nights"] is not None:
                     # 같은 회사 동료 객실: ERP가 대표 객실 거래내역을 주므로, 대표 객실이 정산한 다음 날부터 센다 (사용자 지시 2026-11-01)
                     rep_room, reset = partners[rec["room"]]
@@ -1745,6 +1747,15 @@ def _income_sections(records, bdate, conv, warnings, folios=None, partners=None,
                     bad.append(rec.get("room") or "객실 없음")
                 elif rec["nights"] > conv.get("long_stay_days", 7):
                     long_no_folio.append(f"{rec['room']}({rec['nights']}박)")
+                # 안전장치 (사용자 보고 2026-12-24: 0702·0710 숙박수가 도착일 기준보다 2박 많음):
+                # 어제 일보·거래내역에서 이어받은 숙박수가 '도착일부터 오늘까지 묵은 날'보다 클 수는 없다
+                # (어제 일보의 숫자가 틀렸거나, 거래내역에 앞 손님·다른 요금이 섞인 경우) → 도착일 기준으로 줄이고 알림
+                most = _nights_so_far(rec.get("arrival"), rec.get("departure"), bdate)
+                if src and most is not None and rec["nights"] is not None and rec["nights"] > most:
+                    over.append(f"{rec['room']}({src} {rec['nights']}박 → 도착일 {rec.get('arrival', '')[5:]} 기준 {most}박)")
+                    if src == "거래내역" and rec.get("_cum_prev") is None:
+                        rec["_cum_prev"] = prev  # 거래내역 잔액(실제 돈)은 그대로 두고 숙박수만 고침
+                    rec["nights"] = most
         else:
             rows = [dict(r) for r in rows]
             for rec in rows:
@@ -1785,6 +1796,9 @@ def _income_sections(records, bdate, conv, warnings, folios=None, partners=None,
             warnings.append("거래내역 파일은 있지만 오늘 수입일보에 없는 객실(퇴실 등): " + ", ".join(extra))
     if carried:
         warnings.append(f"어제 일보에서 누계를 이어받은 객실 {len(carried)}개 (누계 = 어제 누계 + 오늘 매출, 숙박수 = 어제 + 1)")
+    if over:
+        warnings.insert(0, "⚠ 숙박수가 도착일부터 묵은 날보다 많아 도착일 기준으로 고쳤습니다 "
+                           "(어제 일보 숫자가 틀렸거나 거래내역에 앞 손님 금액이 섞였을 수 있음) — 확인해 주세요: " + ", ".join(over))
     if odd:
         warnings.append("잔액이 매출로 나누어떨어지지 않는 객실(요금 변경·부분 입금) — 누계는 거래내역 잔액 그대로, "
                         "숙박수는 마지막 정산 뒤 묵은 날입니다. 확인해 주세요: " + ", ".join(odd))
