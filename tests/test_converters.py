@@ -867,6 +867,29 @@ def test_income_carries_previous_report(cfg, tmp_path):
     assert any("일보1021" in w for w in res2["warnings"])
 
 
+def test_income_nights_never_exceed_arrival(cfg, tmp_path):
+    """사용자 보고 2026-12-24: 0702(12/09 도착)·0710(12/13 도착)이 18박·14박으로 나옴(맞는 값 16·12).
+    어제 일보의 숙박수가 이미 2박 많았던 것을 +1로 이어받음 → 숙박수는 도착일부터 묵은 날을 넘을 수 없다."""
+    def row(room, arr):
+        return ["ROOM", "가상손님", arr, "2026-12-25", "D/T", "회사", room, "", 0, 0, "", "", 1, 0, 0, 0, 0, 90000, 0]
+    erp = tmp_path / "ERP원본"
+    erp.mkdir()
+    manual = [["수 입 일 보 (12/23)"], ["객실", "투숙객명", "거래처", "도착일", "출발일", "선/후", "숙박수", "매출", "누계"],
+              ["0702", "가상손님", "회사", "2026-12-09", "2026-12-25", "후", 17, 90000, 90000 * 17],
+              ["0705", "가상손님", "회사", "2026-12-02", "2026-12-27", "후", 22, 90000, 90000 * 22],
+              ["0710", "가상손님", "회사", "2026-12-13", "2026-12-25", "후", 13, 90000, 90000 * 13],
+              [None, None, None, None, None, None, "계", 270000, 0]]
+    _xlsx(erp / "일보1223.xlsx", manual)
+    day = [INCOME[0], row("0702", "2026-12-09"), row("0705", "2026-12-02"), row("0710", "2026-12-13")]
+    res = cv.convert_file("income", _xlsx(tmp_path / "d.xlsx", day), str(tmp_path / "out"), "2026-12-24",
+                          dict(cfg, daily={"folder": str(erp), "names": cfg["daily"]["names"]}))
+    _, v = _values(res["output"])
+    got = {r[0]: (r[6], r[8]) for r in v[2:5]}
+    assert got["0702"] == (16, "=H3*G3") and got["0710"] == (12, "=H5*G5")  # 누계도 매출×고친 숙박수
+    assert got["0705"][0] == 23  # 맞는 객실은 그대로 이어받음
+    assert any(w.startswith("⚠ 숙박수가") and "0702" in w and "0710" in w and "0705" not in w for w in res["warnings"])
+
+
 def test_income_same_room_lines_kept_separate(cfg, tmp_path):
     """같은 객실 ROOM 줄이 둘이면 합치지 않고 ERP 그대로 두 줄 (사용자 지시 2026-11-08: payment가 2개면 계정이 따로일 수 있음).
     어제 일보도 두 줄이면 줄마다(매출이 같은 줄) 이어받는다."""
